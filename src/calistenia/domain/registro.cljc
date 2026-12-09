@@ -1,7 +1,9 @@
 ;; CONTRATO DO MÓDULO: estado de treino imutável (perfil + sessões) e mesclagem entre dispositivos
-;; Estado: {:perfil {:dias-semana :equipamentos #{} :nivel-inicial {cadeia idx} :atualizado-em ms}
+;; Estado: {:perfil {:dias-semana :equipamentos #{} :nivel-inicial {cadeia idx} :atualizado-em ms
+;;                   :estilo kw :agrupamento 1|2|3 :presets {id {:nome :equipamentos}}}
 ;;          :sessoes [{:id :data :atualizado-em ms :apagado? :itens [item+:feitas] :notas}]}
 ;; - estado-vazio                           -> estado inicial
+;; - completar-perfil(estado)               -> estado : preenche chaves novas ausentes (perfis salvos antes delas)
 ;; - nova-sessao(treino id agora)           -> sessão a partir do treino gerado (itens com :feitas [])
 ;; - registrar(estado sessao)               -> novo estado (upsert por :id)
 ;; - apagar(estado id agora)                -> novo estado com tombstone (:apagado? true)
@@ -12,16 +14,24 @@
 ;; Tudo puro: ids e relógio entram como argumento.
 (ns calistenia.domain.registro)
 
+(def perfil-padrao
+  {:dias-semana 3 :equipamentos #{:chao :parede :banco :mesa} :nivel-inicial {} :atualizado-em 0
+   :estilo :forca :agrupamento 1 :presets {}})
+
 (def estado-vazio
-  {:perfil  {:dias-semana 3 :equipamentos #{:chao :parede :banco :mesa} :nivel-inicial {} :atualizado-em 0}
+  {:perfil  perfil-padrao
    :sessoes []})
+
+(defn completar-perfil [estado]
+  (update estado :perfil #(merge perfil-padrao %)))
 
 (defn nova-sessao [treino id agora]
   {:id            id
    :data          (:data treino)
    :atualizado-em agora
    :apagado?      false
-   :itens         (mapv #(assoc (select-keys % [:cadeia :degrau :nome :unidade :alvo]) :feitas [])
+   :itens         (mapv #(assoc (select-keys % [:cadeia :degrau :complemento :categoria :padrao :slot
+                                                   :nome :unidade :alvo :descanso :tempo :rebaixado?]) :feitas [])
                         (:itens treino))
    :notas         ""})
 

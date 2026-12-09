@@ -1,55 +1,26 @@
-;; CONTRATO DO MÓDULO: interface Reagent (mobile-first) — abas Hoje, Histórico, Progressão, Perfil, Ajustes
-;; - init() -> nil : monta o app em #app, registra o service worker e sincroniza se configurado
-;; - sincronizar-agora! : GET/mescla/PUT via calistenia.app.sync; re-mescla com edições feitas durante a requisição
-;; Estado da UI: atom {:estado <registro> :aba kw :rascunho {idx {serie "texto"}} :equip-dia set|nil :sync-msg str}
-;; Regras de negócio ficam em calistenia.domain.*; aqui só orquestração e apresentação.
-;; - treino-do-dia -> treino gerado (ou nil se já há sessão de hoje; então exibe a sessão salva)
-;; - salvar-treino! : grava/atualiza a sessão de hoje (upsert por :id) e limpa o rascunho
+;; CONTRATO DO MÓDULO: interface Reagent (mobile-first) — abas Hoje, Histórico, Progressão, Perfil, Ajustes + Workout
+;; - init() -> nil : monta o app em #app, liga o relógio, pede persistência, registra o service worker e sincroniza
+;; - treino-gerado : treino do dia (perfil + estilo + equipamento do dia) via domain.geracao
+;; - salvar-treino! : grava/atualiza a sessão de hoje (upsert por :id) a partir do rascunho manual
+;; - iniciar-workout! : congela a sessão de hoje (id + itens) e abre a tela calistenia.app.workout
+;; Estado e relógio: calistenia.app.estado. Regras de negócio: calistenia.domain.*; aqui só orquestração e apresentação.
 (ns calistenia.app.main
-  (:require [reagent.core :as r]
+  (:require [clojure.string :as str]
             [reagent.dom.client :as rdc]
             [calistenia.data.cadeias :refer [cadeias]]
             [calistenia.data.equipamentos :as eq]
+            [calistenia.data.estilos :as est]
             [calistenia.domain.geracao :as ger]
             [calistenia.domain.progressao :as prog]
             [calistenia.domain.registro :as reg]
+            [calistenia.domain.sequencia :as sq]
+            [calistenia.app.desenho :as des]
+            [calistenia.app.estado :as e :refer [app agora hoje-iso mudar-estado! sincronizar-agora!]]
+            [calistenia.app.presets-view :as pv]
             [calistenia.app.storage :as st]
-            [calistenia.app.sync :as sync]))
-
-(defonce app
-  (r/atom {:estado (or (st/carregar) reg/estado-vazio)
-           :aba :hoje :rascunho {} :equip-dia nil}))
-
-;; ---------- utilitários de relógio/ids (impuros, isolados aqui)
-(defn- dois [n] (if (< n 10) (str "0" n) (str n)))
-(defn hoje-iso []
-  (let [d (js/Date.)]
-    (str (.getFullYear d) "-" (dois (inc (.getMonth d))) "-" (dois (.getDate d)))))
-(defn agora [] (.now js/Date))
-
-(defn- mudar-estado! [f & args]
-  (swap! app update :estado #(apply f % args))
-  (st/salvar! (:estado @app)))
-
-(defn- mensagem-erro [e]
-  (let [status (:status (ex-data e))]
-    (cond
-      (#{401 403} status) "Token sem permissão ou expirado."
-      (= 404 status) "Repositório não encontrado (confira o nome e o acesso do token)."
-      status (str "GitHub respondeu " status ".")
-      (ex-message e) (ex-message e)
-      :else "Sem conexão. Os dados continuam salvos neste aparelho.")))
-
-(defn sincronizar-agora! []
-  (let [cfg (sync/config)]
-    (when (sync/configurado? cfg)
-      (swap! app assoc :sync-msg "Sincronizando…")
-      (-> (sync/sincronizar! cfg (:estado @app))
-          (.then (fn [mesclado]
-                   (let [final (reg/mesclar (:estado @app) mesclado)]
-                     (swap! app assoc :estado final :sync-msg "Sincronizado.")
-                     (st/salvar! final))))
-          (.catch (fn [e] (swap! app assoc :sync-msg (str "Falha: " (mensagem-erro e)))))))))
+            [calistenia.app.sync :as sync]
+            [calistenia.app.workout :as wk]
+            [reagent.core :as r]))
 
 ;; ---------- derivações
 (defn- sessao-de-hoje [estado]
@@ -58,7 +29,9 @@
 (defn- treino-gerado [{:keys [estado equip-dia]}]
   (ger/gerar-treino {:cadeias cadeias :regras eq/regras :divisoes eq/divisoes
                      :perfil (:perfil estado) :sessoes (:sessoes estado)
-                     :equipamentos equip-dia :data (hoje-iso)}))
+                     :equipamentos equip-dia :data (hoje-iso)
+                     :estilo (get-in estado [:perfil :estilo])
+                     :estilos est/estilos :complementos est/complementos}))
 
 (defn- numero [v]
   (cond (number? v) v
@@ -77,6 +50,11 @@
     (swap! app assoc :rascunho {})
     (sincronizar-agora!)))
 
+(defn- iniciar-workout! [base]
+  (let [n (get-in @app [:estado :perfil :agrupamento] 1)]
+    (swap! app assoc :workout (sq/iniciar base n (agora)) :workout-visivel? true)
+    (.scrollTo js/window 0 0)))
+
 ;; ---------- componentes
 (defn- rotulo-alvo [{:keys [unidade alvo]}]
   (str (:series alvo) " × " (:alvo alvo) (if (= unidade :seg) " s" " reps")
@@ -91,9 +69,11 @@
 
 (defn- cartao-item [i item]
   [:section.cartao
-   [:h3 (:nome item)]
+   [:h3 (:nome item)
+    (when (:complemento item) [:span.etiqueta (name (:categoria item))])]
    [:p.meta (rotulo-alvo item) " · descanso " (or (:descanso item) 90) " s"
     (when (:rebaixado? item) [:span.aviso " · degrau reduzido (falta equipamento)"])]
+   [:details [:summary "Como fazer"] [des/cartao-descricao item]]
    [:div.series
     (for [s (range (get-in item [:alvo :series]))]
       ^{:key s} [campo-serie i s item])]])
@@ -109,26 +89,62 @@
                                         (if (contains? ativos k) (disj ativos k) (conj ativos k)))}
         nome])]))
 
+(def ^:private grupos [[1 "Solo"] [2 "Pares (bi-set)"] [3 "Trios (tri-set)"]])
+
+(defn- opcoes-treino [perfil salva?]
+  (let [estilo (get est/estilos (:estilo perfil) (:forca est/estilos))
+        n (:agrupamento perfil)
+        mudar #(mudar-estado! reg/atualizar-perfil % (agora))]
+    [:details.cartao [:summary (str "Estilo: " (:nome estilo) " · " (some (fn [[k nome]] (when (= k n) nome)) grupos))]
+     [:label.linha "Estilo"
+      [:select {:value (name (:estilo perfil))
+                :on-change #(mudar {:estilo (keyword (.. % -target -value))})}
+       (for [k est/ordem-estilos]
+         ^{:key k} [:option {:value (name k)} (get-in est/estilos [k :nome])])]]
+     [:p.meta (:descricao estilo)]
+     [:p.meta "Execução no modo Workout:"]
+     [:div.chips
+      (for [[k nome] grupos]
+        ^{:key k}
+        [:button.chip {:class (when (= k n) "on") :aria-pressed (= k n)
+                       :on-click #(mudar {:agrupamento k})}
+         nome])]
+     (when salva? [:p.aviso "Já existe treino salvo hoje: estilo e equipamento novos valem para o próximo."])]))
+
 (defn aba-hoje []
-  (let [{:keys [estado] :as s} @app
+  (let [{:keys [estado workout] :as s} @app
+        perfil (:perfil estado)
+        equips (or (:equip-dia s) (:equipamentos perfil))
         salva (sessao-de-hoje estado)
         treino (when-not salva (treino-gerado s))
         base (or salva (reg/nova-sessao treino (str (random-uuid)) (agora)))]
     [:div
      [:h2 (str "Treino de " (hoje-iso))]
-     [:details.cartao [:summary "Equipamentos de hoje"] [chips-equipamento s]]
+     (when workout
+       [:section.cartao
+        [:p "Workout em andamento."]
+        [:button.primario {:on-click #(do (swap! app assoc :workout-visivel? true) (.scrollTo js/window 0 0))}
+         "Retomar Workout"]])
+     [opcoes-treino perfil (some? salva)]
+     [:details.cartao [:summary "Equipamentos de hoje"]
+      [pv/chips-presets perfil equips #(swap! app assoc :equip-dia %)]
+      [chips-equipamento s]
+      [pv/form-salvar-preset perfil equips]]
      (when treino
        [:details.cartao [:summary "Aquecimento"]
         [:ul (for [a (:aquecimento treino)] ^{:key a} [:li a])]])
      (when (seq (:sem-opcao treino))
        [:p.aviso "Sem exercício possível com o equipamento atual para: "
-        (clojure.string/join ", " (map #(get eq/padroes % (name %)) (:sem-opcao treino)))])
+        (str/join ", " (map #(get eq/padroes % (name %)) (:sem-opcao treino)))])
      (if (empty? (:itens base))
        [:p "Nada a treinar com este equipamento. Marque mais equipamentos acima."]
        (doall (map-indexed (fn [i item] ^{:key i} [cartao-item i item]) (:itens base))))
      (when (seq (:itens base))
-       [:button.primario {:on-click #(salvar-treino! base)}
-        (if salva "Atualizar treino" "Salvar treino")])]))
+       [:div
+        (when-not workout
+          [:button.primario {:on-click #(iniciar-workout! base)} "Iniciar Workout"])
+        [:button.primario.secundario {:on-click #(salvar-treino! base)}
+         (if salva "Atualizar treino" "Salvar treino")]])]))
 
 (defn aba-historico []
   (let [{:keys [estado]} @app
@@ -143,7 +159,7 @@
           [:h3 data]
           [:ul (for [[i it] (map-indexed vector itens)]
                  ^{:key i}
-                 [:li (:nome it) ": " (if (seq (:feitas it)) (clojure.string/join " / " (:feitas it)) "—")])]
+                 [:li (:nome it) ": " (if (seq (:feitas it)) (str/join " / " (:feitas it)) "—")])]
           [:button.perigo {:on-click #(when (js/confirm "Apagar este treino?")
                                         (mudar-estado! reg/apagar id (agora)))}
            "Apagar"]]))]))
@@ -155,7 +171,7 @@
         n (:sessoes-para-avancar eq/regras)]
     [:div
      [:h2 "Progressão"]
-     (for [[cid {:keys [nome degraus]}] cadeias
+     (for [[cid {:keys [nome degraus]}] (sort-by key cadeias)
            :let [{:keys [idx sucessos]} (get niveis cid)
                  atual (nth degraus idx)
                  prox (get degraus (inc idx))]]
@@ -171,7 +187,8 @@
 
 (defn aba-perfil []
   (let [{:keys [estado]} @app
-        perfil (:perfil estado)]
+        perfil (:perfil estado)
+        aplicar #(mudar-estado! reg/atualizar-perfil {:equipamentos %} (agora))]
     [:div
      [:h2 "Perfil"]
      [:section.cartao
@@ -182,21 +199,18 @@
         (for [d (sort (keys eq/divisoes))] ^{:key d} [:option {:value d} d])]]]
      [:section.cartao
       [:h3 "Equipamentos disponíveis (padrão)"]
+      [pv/chips-presets perfil (:equipamentos perfil) aplicar]
       [:div.chips
        (for [[k nome] eq/equipamentos
              :let [on? (contains? (:equipamentos perfil) k)]]
          ^{:key k}
          [:button.chip {:class (when on? "on") :aria-pressed on?
-                        :on-click #(mudar-estado!
-                                    reg/atualizar-perfil
-                                    {:equipamentos (if on?
-                                                     (disj (:equipamentos perfil) k)
-                                                     (conj (:equipamentos perfil) k))}
-                                    (agora))}
-          nome])]]
+                        :on-click #(aplicar (if on? (disj (:equipamentos perfil) k) (conj (:equipamentos perfil) k)))}
+          nome])]
+      [pv/form-salvar-preset perfil (:equipamentos perfil)]]
      [:section.cartao
       [:h3 "Nível inicial por cadeia"]
-      (for [[cid {:keys [nome degraus]}] cadeias]
+      (for [[cid {:keys [nome degraus]}] (sort-by key cadeias)]
         ^{:key cid}
         [:label.linha nome
          [:select {:value (get-in perfil [:nivel-inicial cid] 0)
@@ -240,12 +254,14 @@
            [:ajustes "Ajustes" aba-ajustes]])
 
 (defn raiz []
-  (let [aba (:aba @app)]
-    [:div
-     [:main (let [[_ _ view] (first (filter #(= aba (first %)) abas))] [view])]
-     [:nav (for [[k nome _] abas]
-             ^{:key k}
-             [:button {:class (when (= k aba) "on") :on-click #(swap! app assoc :aba k)} nome])]]))
+  (let [{:keys [aba workout workout-visivel?]} @app]
+    (if (and workout workout-visivel?)
+      [wk/tela]
+      [:div
+       [:main (let [[_ _ view] (first (filter #(= aba (first %)) abas))] [view])]
+       [:nav (for [[k nome _] abas]
+               ^{:key k}
+               [:button {:class (when (= k aba) "on") :on-click #(swap! app assoc :aba k)} nome])]])))
 
 (defn- registrar-sw! []
   (when (.-serviceWorker js/navigator)
@@ -258,5 +274,7 @@
   (let [el (.getElementById js/document "app")]
     (when-not @raiz-react (reset! raiz-react (rdc/create-root el)))
     (rdc/render @raiz-react [raiz])
+    (e/iniciar-relogio!)
+    (st/pedir-persistencia!)
     (registrar-sw!)
     (sincronizar-agora!)))

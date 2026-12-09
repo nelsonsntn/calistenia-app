@@ -2,6 +2,10 @@
 
 PWA (ClojureScript) que gera o treino diário de calistenia conforme os equipamentos do dia,
 respeita cadeias de progressão (avança após 2 sessões na meta, recua após 2 falhas) e registra os treinos.
+Tem modo **Workout** (um exercício por vez, descanso com contagem, caixa de reps, solo/bi-set/tri-set),
+descrição com desenho de cada exercício, presets de equipamento, core nas três valências de estabilização
+(anti-extensão, anti-rotação, anti-flexão lateral) e estilos de treino (força, mobilidade+força,
+flexibilidade+força, potência+força, mobilidade+potência).
 Funciona offline no PC e no Android; os registros sincronizam via um repositório privado do GitHub.
 
 Referências das progressões (só nomes de degraus/padrões): Convict Conditioning, Overcoming Gravity,
@@ -26,6 +30,12 @@ Decisões de projeto:
 - Se o degrau atual não é executável, cai para o maior executável abaixo dele; nunca sobe.
 - Exercício deixado em branco é "não realizado": não conta como falha.
 - Sessões têm `:id`, `:atualizado-em` e tombstone `:apagado?`; a sincronia une por id e vence o mais recente.
+- Estilos são dados (`data/estilos.cljc`): adicionam *complementos* (mobilidade/flexibilidade/potência) sem `:cadeia`,
+  portanto nunca movem a progressão. Complementos e força do mesmo padrão compartilham `:slot` e formam um bi-set natural.
+- Workout: a sessão é congelada (mesmo `:id`) ao iniciar; descanso é por timestamp (sobrevive a recarregar/aba em segundo plano).
+  Rascunho, equipamento do dia e workout em andamento ficam só neste aparelho (`calistenia/ui/v1`); sessões e perfil
+  (incluindo presets, estilo e agrupamento) sincronizam.
+- Desenhos: bonecos de palito (`data/poses.cljc`, 2 quadros) reutilizados por família de movimento; SVG inline compatível com a CSP.
 - O treino do dia é determinístico (data + contagem de sessões + equipamento), sem sorteio.
 
 ## Publicar e sincronizar

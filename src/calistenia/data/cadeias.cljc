@@ -1,14 +1,16 @@
 ;; CONTRATO DO MÓDULO: cadeias de progressão de calistenia (dados puros, sem comportamento)
 ;; - cadeias : mapa cadeia-id -> {:nome :padrao :degraus [degrau ...]}, degraus do mais fácil ao mais difícil
+;;   = cadeias-base (força) + cadeias-core (3 valências de estabilização, em cadeias_core.cljc)
 ;; Degrau: {:id :nome :unidade (:reps|:seg) :requer [#{equip}...] :series :alvo :minimo :fontes [..]}
 ;;   :requer = alternativas (OR); degrau executável se ALGUM conjunto ⊆ equipamentos do dia.
 ;;   :alvo   = reps (ou segundos) por série para contar como "meta batida"; :minimo = abaixo disso = falha.
 ;; Metas conservadoras e próprias; :fontes cita só a origem do degrau/padrão (sem reproduzir texto):
 ;;   CC = Convict Conditioning (Wade); OG = Overcoming Gravity (Low); YAYOG = You Are Your Own Gym (Lauren);
 ;;   NG = Never Gymless (Enamait); BGB = Building the Gymnastic Body (Sommer); RR = Recommended Routine (r/bwf).
-(ns calistenia.data.cadeias)
+(ns calistenia.data.cadeias
+  (:require [calistenia.data.cadeias-core :refer [cadeias-core]]))
 
-(def cadeias
+(def cadeias-base
   {:flexao
    {:nome "Flexões" :padrao :empurrar-h
     :degraus
@@ -75,3 +77,5 @@
      {:id :core/joelhos-pendurado :nome "Elevação de joelhos pendurado" :unidade :reps :requer [#{:barra-fixa} #{:argolas} #{:paralelas}] :series 3 :alvo 10 :minimo 5 :fontes [:CC]}
      {:id :core/pernas-pendurado :nome "Elevação de pernas pendurado" :unidade :reps :requer [#{:barra-fixa} #{:argolas}] :series 3 :alvo 8 :minimo 4 :fontes [:CC :NG]}
      {:id :core/l-sit :nome "L-sit nas paralelas (isométrico)" :unidade :seg :requer [#{:paralelas} #{:argolas}] :series 3 :alvo 15 :minimo 5 :fontes [:OG :BGB]}]}})
+
+(def cadeias (merge cadeias-base cadeias-core))
